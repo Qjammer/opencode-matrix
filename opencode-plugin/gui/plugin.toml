@@ -1,0 +1,7 @@
+id = "agent-matrix"
+name = "Agent Matrix"
+version = "0.0.5"
+contract = "1.22"
+entry = "init.ts"
+description = "Read an OpenCode session's Matrix rooms and messages."
+capabilities = ["server-rpc"]

@@ -49,6 +49,8 @@ import {
 import { checkClientPath, Matrix, MatrixError, readAsToken } from "./matrix.ts"
 import { checkTopicPrefix, DEFAULT_TOPIC_PREFIX, newTopic, Ntfy, readNtfyToken, Waker } from "./push.ts"
 import { categories, describeOperation, findOperations, listLine, MAX_RESULTS, operations, searchOperations, specURL, type Operation } from "./openapi.ts"
+import { matrixRPC } from "./rpc.ts"
+import type { SessionMessages } from "./gui/model.ts"
 
 // One Matrix account per OpenCode session, created through the person's appservice token. An account is
 // created the first time a session uses a matrix_* tool, when another session messages it, or right away
@@ -957,6 +959,32 @@ export async function setupAgentMatrix(ctx: any): Promise<() => Promise<void>> {
     return `Categories (endpoints), searchable by name: ${categories(all).join(", ")}`
   }
 
+  /** Reads the same account and room history as the Matrix tools, without provisioning any accounts or rooms. */
+  async function sessionMessages(sessionID: string, limit: number): Promise<SessionMessages> {
+    await ctx.session.get({ sessionID })
+    const account = (await ctx.storage.get(`account:${sessionID}`)) as { userID: string } | undefined
+    if (!account) return { account: null, rooms: [] }
+    const self = account.userID
+    const roomIDs = await matrix.joinedRooms(self)
+    const views = await Promise.all(roomIDs.map(async (roomId) => {
+      const dmWith = (await ctx.storage.get(`dmroom:${sessionID}:${roomId}`)) as string | undefined
+      const { messages } = await matrix.messages(self, roomId, limit)
+      return {
+        roomId,
+        label: dmWith ? `DM with ${dmWith}` : await roomLabel(self, roomId),
+        messages: await Promise.all(messages.map(async (event) => ({
+          eventId: event.event_id,
+          sender: event.sender,
+          senderName: (await senderName(self, event.sender)) ?? event.sender,
+          relation: describeSender(identity, event.sender, self),
+          time: event.origin_server_ts,
+          body: messageText(event.content),
+        }))),
+      }
+    }))
+    return { account: self, rooms: views.sort((a, b) => (b.messages.at(-1)?.time ?? 0) - (a.messages.at(-1)?.time ?? 0)) }
+  }
+
   async function rooms(sessionID: string) {
     const self = await ensure(sessionID)
     const out = []
@@ -1143,6 +1171,10 @@ export async function setupAgentMatrix(ctx: any): Promise<() => Promise<void>> {
     })
   })
 
+  const rpc = await ctx.rpc?.register(matrixRPC, {
+    session: ({ sessionID, limit = 10 }: { sessionID: string; limit?: number }) => sessionMessages(sessionID, limit),
+  })
+
   // Runs before each model call of the agent loop, with the messages it sends.
   const contextHook = await ctx.session.hook("context", (event: any) => sendSeenReceipts(event.sessionID, event.messages))
 
@@ -1222,6 +1254,7 @@ export async function setupAgentMatrix(ctx: any): Promise<() => Promise<void>> {
 
   return async () => {
     events.abort()
+    await rpc?.dispose()
     await contextHook.dispose()
     state.ctxs.delete(ctx)
     if (state.ctxs.size === 0) {

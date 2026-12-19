@@ -175,6 +175,21 @@ delivery. Only outbound connections are needed from the OpenCode server.
   each account: every event in a two-member room, so notices and edits in DMs wake it up too, and every reaction.
 - A deleted session's pusher is removed.
 
+## Rune Desktop
+
+The release package includes a Rune GUI extension targeting contract `1.22`. The OpenCode server you connect to
+must run a version of `agent-matrix` with the `session` RPC. Load the GUI folder on the machine running Desktop:
+
+```sh
+opencode-desktop --server <opencode-server-url> --plugin-dir /path/to/opencode-plugin/gui
+```
+
+Open a session and select **Matrix** from the side pane’s **+** menu, or run `/matrix-messages`. The panel shows
+the session’s account and its joined rooms, most recently active first. Choose a room to see up to 20 recent
+messages, or click a sender’s name to copy their Matrix ID. The panel updates every 10 seconds while visible;
+**Refresh** checks immediately. Opening the panel does not create a Matrix account or room, and the GUI needs
+no Matrix credentials.
+
 ## Tests
 
 `bun install && bun test`. `index.test.ts` runs against the local Synapse (skipped if it is down) with a mock OpenCode context.

@@ -45,6 +45,7 @@ function mockCtx() {
   const calls: any[] = []
   const tools = new Map<string, any>()
   const hooks = new Map<string, (input: any) => unknown>()
+  const methods = new Map<string, (input: { sessionID: string }) => Promise<unknown>>()
   const queue: any[] = []
   let wake = () => {}
   return {
@@ -55,6 +56,7 @@ function mockCtx() {
     prompts,
     calls,
     tools,
+    methods,
     emit(event: any) {
       queue.push(event)
       wake()
@@ -141,6 +143,12 @@ function mockCtx() {
         }),
       },
       tool: { transform: async (callback: any) => callback({ add: (tool: any) => tools.set(tool.name, tool) }) },
+      rpc: {
+        register: async (definition: any, handlers: Record<string, (input: { sessionID: string }) => Promise<unknown>>) => {
+          for (const [name, handler] of Object.entries(handlers)) methods.set(`${definition.id}/${name}`, handler)
+          return { dispose: async () => methods.clear() }
+        },
+      },
       event: {
         subscribe: ({ signal }: { signal: AbortSignal }) => ({
           async *[Symbol.asyncIterator]() {
@@ -201,6 +209,65 @@ beforeAll(async () => {
   stop = await plugin.setup(mock.ctx)
 }, 120_000)
 afterAll(() => stop())
+
+test("the GUI RPC reads existing rooms and messages without provisioning an account", async () => {
+  const fixture = mockCtx()
+  const registration = join(WORKSPACE, "rpc-test-token")
+  writeFileSync(registration, "fixture-token\n")
+  const requests: Request[] = []
+  const olderRoom = "!old:agents.local"
+  const recentRoom = "!recent:agents.local"
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      requests.push(request)
+      const path = decodeURIComponent(new URL(request.url).pathname)
+      if (path.endsWith("/joined_rooms")) return Response.json({ joined_rooms: [olderRoom, recentRoom] })
+      if (path.endsWith("/messages")) {
+        const event = (time: number) => ({
+          type: "m.room.message", event_id: `$${time}`, sender: HUMAN, origin_server_ts: time,
+          content: { msgtype: "m.text", body: `Message ${time}` },
+        })
+        return Response.json({ chunk: path.includes(recentRoom) ? [event(3), event(2)] : [event(1)] })
+      }
+      if (path.endsWith("/m.room.name/")) return Response.json({ name: "Earlier room" })
+      return Response.json({}, { status: 404 })
+    },
+  })
+  let cleanup: (() => Promise<void>) | undefined
+  const method = "agent-matrix/session"
+  try {
+    cleanup = await plugin.setup({
+      ...fixture.ctx,
+      options: { ...fixture.ctx.options, homeserver: server.url.origin, registration, workspace: undefined, ntfy: undefined },
+    })
+    const lookup = fixture.methods.get(method)!
+    expect(await lookup({ sessionID: LEAD })).toEqual({ account: null, rooms: [] })
+    expect(fixture.store.has(`account:${LEAD}`)).toBe(false)
+    expect(requests).toHaveLength(0)
+
+    fixture.store.set(`account:${LEAD}`, { userID: accountOf(LEAD) })
+    fixture.store.set(`dmroom:${LEAD}:${recentRoom}`, HUMAN)
+    const result = await lookup({ sessionID: LEAD })
+    expect(result).toEqual({ account: accountOf(LEAD), rooms: [
+      { roomId: recentRoom, label: `DM with ${HUMAN}`, messages: [2, 3].map(message) },
+      { roomId: olderRoom, label: "Earlier room", messages: [message(1)] },
+    ] })
+    expect(requests.every((request) => request.method === "GET"
+      && new URL(request.url).searchParams.get("user_id") === accountOf(LEAD))).toBe(true)
+    fixture.sessions.delete(LEAD)
+    await expect(lookup({ sessionID: LEAD })).rejects.toThrow("not found")
+  } finally {
+    await cleanup?.()
+    await server.stop(true)
+  }
+  expect(fixture.methods.has(method)).toBe(false)
+
+  function message(time: number) {
+    return { eventId: `$${time}`, sender: HUMAN, senderName: HUMAN, relation: `your user (${PERSON})`, time, body: `Message ${time}` }
+  }
+})
 
 test.skipIf(!up)("a lead can message a worker that never used Matrix, and the worker can reply", async () => {
   const sent = JSON.parse((await call("matrix_send", LEAD, { to: WORKER, text: "hello worker" })).content)
