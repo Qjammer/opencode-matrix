@@ -9,10 +9,12 @@
   "files": [
     "*.ts",
     "!*.test.ts",
+    "gui/",
     "npm-shrinkwrap.json"
   ],
   "exports": {
-    ".": "./index.ts"
+    ".": "./index.ts",
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "scripts": {
     "test": "bun test"
